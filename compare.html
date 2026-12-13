@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Follow Checker</title>
+<style>
+  :root { --bg:#f6f6f8; --card:#fff; --text:#17171a; --muted:#6b6b76; --line:#e4e4ea; --accent:#c2247a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0e0f13; --card:#191b21; --text:#f2f2f4; --muted:#9a9ba6; --line:#2a2d36; --accent:#f0509f; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:32px 16px; background:var(--bg); color:var(--text); font-family:system-ui,sans-serif; }
+  main { max-width:620px; margin:auto; }
+  h1 { margin:0 0 4px; font-size:28px; }
+  p { color:var(--muted); line-height:1.5; }
+  [hidden] { display:none !important; }
+  .drop { display:block; padding:36px 20px; text-align:center; background:var(--card); border:2px dashed var(--line); border-radius:16px; cursor:pointer; }
+  .drop:hover, .drop.over, .drop:focus-within { border-color:var(--accent); }
+  .drop input { position:absolute; opacity:0; width:1px; height:1px; }
+  #status { font-size:14px; }
+  .stats { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin:20px 0; }
+  .stat { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; }
+  .stat b { display:block; font-size:26px; }
+  .stat span { color:var(--muted); font-size:14px; }
+  .tabs { display:flex; gap:8px; margin-bottom:12px; }
+  button { font:inherit; font-size:14px; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--text); cursor:pointer; }
+  .tabs button { flex:1; }
+  .tabs button[aria-pressed="true"] { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .tools { display:flex; gap:8px; }
+  #search { flex:1; min-width:0; font:inherit; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--card); color:var(--text); }
+  ul { list-style:none; padding:0; margin:12px 0; background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  li { display:flex; align-items:center; gap:12px; padding:10px 14px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
+  li:last-child { border-bottom:0; }
+  .avatar { flex:none; width:34px; height:34px; border-radius:50%; display:grid; place-items:center; background:var(--line); font-weight:600; text-transform:uppercase; }
+  li a { margin-left:auto; color:var(--accent); text-decoration:none; font-size:14px; white-space:nowrap; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Follow Checker</h1>
+  <p>Your files stay on this device. Nothing is uploaded.</p>
+
+  <label class="drop" id="drop">
+    <strong>Drop your Instagram ZIP here or click to choose</strong>
+    <p>Just the one file you downloaded. No need to unzip it.</p>
+    <input type="file" id="files" multiple accept=".zip,.json">
+  </label>
+  <p id="status" role="status"></p>
+
+  <section id="results" hidden>
+    <div class="stats">
+      <div class="stat"><b id="nFollowers"></b><span>Followers</span></div>
+      <div class="stat"><b id="nFollowing"></b><span>Following</span></div>
+    </div>
+    <div class="tabs">
+      <button id="tabNot" aria-pressed="true"></button>
+      <button id="tabFans" aria-pressed="false"></button>
+    </div>
+    <div class="tools">
+      <input type="search" id="search" placeholder="Search username" aria-label="Search username">
+      <button id="copy">Copy list</button>
+    </div>
+    <ul id="list"></ul>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let followers = new Set(), following = new Set();
+let lists = { not: [], fans: [] };
+let tab = "not";
+
+const names = (items) => items.map((item) => {
+  const data = item.string_list_data?.[0] || {};
+  const name = data.value || item.title || data.href?.replace(/\/+$/, "").split("/").pop();
+  return name?.toLowerCase();
+}).filter(Boolean);
+
+const visible = () => {
+  const query = $("search").value.trim().toLowerCase();
+  return lists[tab].filter((name) => name.includes(query));
+};
+
+function render() {
+  $("tabNot").setAttribute("aria-pressed", tab === "not");
+  $("tabFans").setAttribute("aria-pressed", tab === "fans");
+  $("copy").textContent = "Copy list";
+  const items = visible().map((name) => {
+    const li = document.createElement("li");
+    const avatar = document.createElement("span");
+    avatar.className = "avatar";
+    avatar.textContent = name[0];
+    const label = document.createElement("span");
+    label.textContent = name;
+    const link = document.createElement("a");
+    link.href = "https://www.instagram.com/" + encodeURIComponent(name) + "/";
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = "View profile";
+    li.append(avatar, label, link);
+    return li;
+  });
+  if (!items.length) {
+    const li = document.createElement("li");
+    li.textContent = $("search").value ? "No matching username." : "Nobody in this list.";
+    items.push(li);
+  }
+  $("list").replaceChildren(...items);
+}
+
+// Pulls the followers and following files out of the ZIP, inside the browser
+async function unzip(file) {
+  const buffer = await file.arrayBuffer();
+  const view = new DataView(buffer);
+  let end = buffer.byteLength - 22;
+  while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw new Error("This ZIP file looks damaged.");
+
+  const found = [];
+  let pos = view.getUint32(end + 16, true);
+  for (let i = view.getUint16(end + 10, true); i > 0; i--) {
+    const method = view.getUint16(pos + 10, true);
+    const size = view.getUint32(pos + 20, true);
+    const nameLength = view.getUint16(pos + 28, true);
+    const local = view.getUint32(pos + 42, true);
+    const path = new TextDecoder().decode(new Uint8Array(buffer, pos + 46, nameLength));
+    pos += 46 + nameLength + view.getUint16(pos + 30, true) + view.getUint16(pos + 32, true);
+
+    const name = path.split("/").pop();
+    if (!wanted.test(name)) continue;
+    const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+    let blob = new Blob([new Uint8Array(buffer, start, size)]);
+    if (method === 8) {
+      blob = await new Response(blob.stream().pipeThrough(new DecompressionStream("deflate-raw"))).blob();
+    }
+    found.push(new File([blob], name));
+  }
+  if (!found.length) throw new Error("No followers or following files inside. Export again and choose JSON format.");
+  return found;
+}
+
+const wanted = /^(followers|following)(_\d+)?( ?\(\d+\))?\.json$/i;
+
+async function load(files) {
+  try {
+    const all = [];
+    for (const file of files) {
+      if (/\.zip$/i.test(file.name)) {
+        followers.clear();
+        following.clear();
+        $("results").hidden = true;
+        all.push(...await unzip(file));
+      } else {
+        all.push(file);
+      }
+    }
+    for (const file of all) {
+      if (!wanted.test(file.name)) throw new Error(file.name + " is not a followers or following file.");
+      const data = JSON.parse(await file.text());
+      if (/^followers/i.test(file.name)) {
+        names(Array.isArray(data) ? data : data.relationships_followers).forEach((n) => followers.add(n));
+      } else {
+        names(data.relationships_following).forEach((n) => following.add(n));
+      }
+    }
+  } catch (error) {
+    $("status").textContent = "Couldn't read that file. " + error.message;
+    return;
+  }
+
+  if (!followers.size || !following.size) {
+    $("status").textContent = "Got it. Now add your " + (followers.size ? "following" : "followers") + " file.";
+    return;
+  }
+
+  lists = {
+    not: [...following].filter((n) => !followers.has(n)).sort(),
+    fans: [...followers].filter((n) => !following.has(n)).sort(),
+  };
+  $("status").textContent = "Done. Drop a newer ZIP any time to update.";
+  $("nFollowers").textContent = followers.size;
+  $("nFollowing").textContent = following.size;
+  $("tabNot").textContent = `Not following me back (${lists.not.length})`;
+  $("tabFans").textContent = `I don't follow back (${lists.fans.length})`;
+  $("results").hidden = false;
+  render();
+}
+
+$("files").onchange = (e) => load([...e.target.files]).then(() => (e.target.value = ""));
+["dragover", "drop"].forEach((type) => window.addEventListener(type, (e) => e.preventDefault()));
+$("drop").ondragover = () => $("drop").classList.add("over");
+$("drop").ondragleave = () => $("drop").classList.remove("over");
+$("drop").ondrop = (e) => {
+  $("drop").classList.remove("over");
+  load([...e.dataTransfer.files]);
+};
+$("tabNot").onclick = () => { tab = "not"; render(); };
+$("tabFans").onclick = () => { tab = "fans"; render(); };
+$("search").oninput = render;
+$("copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(visible().join("\n"));
+    $("copy").textContent = "Copied";
+  } catch {
+    $("copy").textContent = "Copy failed";
+  }
+};
+</script>
+</body>
+</html>
